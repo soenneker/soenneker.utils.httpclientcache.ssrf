@@ -22,8 +22,7 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly ISsrfIpAddressValidator _ipAddressValidator;
-    private readonly ConcurrentDictionary<string, byte> _clientIds = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, string> _cacheKeys = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ClientEntry> _entries = new(StringComparer.Ordinal);
     private readonly string _keyPrefix = $"{typeof(SsrfHttpClientCache).FullName}:{Guid.NewGuid():N}:";
 
     private ValueAtomicBool _disposed;
@@ -116,7 +115,8 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     public HttpClient GetSync(string id, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _httpClientCache.GetSync(GetCacheKey(id), () => CreateOptions(id, null), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.GetSync(entry.Key, entry.DefaultFactory, cancellationToken);
     }
 
 
@@ -194,11 +194,14 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         if (!_disposed.TrySetTrue())
             return;
 
-        foreach (string id in _clientIds.Keys)
+        foreach ((string id, ClientEntry entry) in _entries)
         {
+            if (!entry.Tracked)
+                continue;
+
             try
             {
-                await _httpClientCache.Remove(_keyPrefix + id);
+                await _httpClientCache.Remove(entry.Key);
             }
             finally
             {
@@ -212,11 +215,14 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         if (!_disposed.TrySetTrue())
             return;
 
-        foreach (string id in _clientIds.Keys)
+        foreach ((string id, ClientEntry entry) in _entries)
         {
+            if (!entry.Tracked)
+                continue;
+
             try
             {
-                _httpClientCache.RemoveSync(_keyPrefix + id);
+                _httpClientCache.RemoveSync(entry.Key);
             }
             finally
             {
@@ -225,7 +231,7 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         }
     }
 
-    private HttpClientOptions CreateOptions(string id, HttpClientOptions? options)
+    internal HttpClientOptions CreateOptions(string id, HttpClientOptions? options)
     {
         if (options?.ModifyPrimaryHandler is not null)
             throw new NotSupportedException(
@@ -240,7 +246,7 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
 
         // Keep tracking idempotent so an underlying cache retry can invoke this factory again
         // after a failed client creation without permanently poisoning the cache key.
-        _clientIds.TryAdd(id, 0);
+        GetEntry(id).Tracked = true;
 
         return new HttpClientOptions
         {
@@ -267,17 +273,15 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private string GetCacheKey(string id)
+    private string GetCacheKey(string id) => GetEntry(id).Key;
+
+    private ClientEntry GetEntry(string id)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
-        return _cacheKeys.GetOrAdd(id, static (key, prefix) => prefix + key, _keyPrefix);
+        return _entries.GetOrAdd(id, static (key, owner) => new ClientEntry(owner._keyPrefix + key, owner, key), this);
     }
 
-    private void RemoveClientTracking(string id)
-    {
-        _clientIds.TryRemove(id, out _);
-        _cacheKeys.TryRemove(id, out _);
-    }
+    private void RemoveClientTracking(string id) => _entries.TryRemove(id, out _);
 
     private void ConfigurePrimaryHandler(SocketsHttpHandler handler)
     {
