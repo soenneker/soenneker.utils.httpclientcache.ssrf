@@ -47,6 +47,6 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Utils.HttpClientCache" Version="11.0.2216" />
-        <PackageReference Include="Soenneker.Validators.IpAddresses.Ssrf" Version="11.0.50" />
+        <PackageReference Include="Soenneker.Validators.IpAddresses.Ssrf" Version="11.0.51" />
     </ItemGroup>
 </Project>
