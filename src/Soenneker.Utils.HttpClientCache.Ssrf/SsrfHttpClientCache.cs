@@ -25,6 +25,8 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     private readonly ConcurrentDictionary<string, ClientEntry> _entries = new(StringComparer.Ordinal);
     private readonly string _keyPrefix = $"{typeof(SsrfHttpClientCache).FullName}:{Guid.NewGuid():N}:";
 
+    private Action<SocketsHttpHandler>? _configurePrimaryHandler;
+    private Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? _connect;
     private ValueAtomicBool _disposed;
 
     public SsrfHttpClientCache(IHttpClientCache httpClientCache, ISsrfIpAddressValidator ipAddressValidator)
@@ -268,7 +270,7 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
             MaxResponseDrainSize = options?.MaxResponseDrainSize,
             MaxResponseHeadersLength = options?.MaxResponseHeadersLength,
             UseProxy = false,
-            ModifyPrimaryHandler = ConfigurePrimaryHandler
+            ModifyPrimaryHandler = _configurePrimaryHandler ??= ConfigurePrimaryHandler
         };
     }
 
@@ -286,7 +288,7 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     private void ConfigurePrimaryHandler(SocketsHttpHandler handler)
     {
         handler.UseProxy = false;
-        handler.ConnectCallback = Connect;
+        handler.ConnectCallback = _connect ??= Connect;
     }
 
     private async ValueTask<Stream> Connect(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
