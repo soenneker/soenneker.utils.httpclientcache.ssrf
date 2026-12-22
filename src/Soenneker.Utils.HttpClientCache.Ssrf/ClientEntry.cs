@@ -12,5 +12,7 @@ internal sealed class ClientEntry(string key, SsrfHttpClientCache owner, string 
 
     internal Func<HttpClientOptions?> DefaultFactory => _defaultFactory ??= CreateDefaultOptions;
 
-    private HttpClientOptions CreateDefaultOptions() => owner.CreateOptions(id, null);
+    internal HttpClientOptions CreateOptions(HttpClientOptions? options) => owner.CreateOptions(id, options);
+
+    private HttpClientOptions CreateDefaultOptions() => CreateOptions(null);
 }

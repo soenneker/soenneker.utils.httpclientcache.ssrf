@@ -41,7 +41,8 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     public ValueTask<HttpClient> Get(string id, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id), static value => value.owner.CreateOptions(value.id, null), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, entry, static value => value.CreateOptions(null), cancellationToken);
     }
 
 
@@ -53,8 +54,9 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id, optionsFactory),
-            static async (value, token) => value.owner.CreateOptions(value.id, await value.optionsFactory(token)), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, (entry, optionsFactory),
+            static async (value, token) => value.entry.CreateOptions(await value.optionsFactory(token)), cancellationToken);
     }
 
 
@@ -66,8 +68,9 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id, optionsFactory),
-            static value => value.owner.CreateOptions(value.id, value.optionsFactory()), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, (entry, optionsFactory),
+            static value => value.entry.CreateOptions(value.optionsFactory()), cancellationToken);
     }
 
 
@@ -79,8 +82,9 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id, optionsFactory),
-            static async (value, _) => value.owner.CreateOptions(value.id, await value.optionsFactory()), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, (entry, optionsFactory),
+            static async (value, _) => value.entry.CreateOptions(await value.optionsFactory()), cancellationToken);
     }
 
 
@@ -92,8 +96,9 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id, state, optionsFactory),
-            static value => value.owner.CreateOptions(value.id, value.optionsFactory(value.state)), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, (entry, state, optionsFactory),
+            static value => value.entry.CreateOptions(value.optionsFactory(value.state)), cancellationToken);
     }
 
 
@@ -106,9 +111,10 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.Get(GetCacheKey(id), (owner: this, id, state, optionsFactory),
+        ClientEntry entry = GetEntry(id);
+        return _httpClientCache.Get(entry.Key, (entry, state, optionsFactory),
             static async (value, token) =>
-                value.owner.CreateOptions(value.id, await value.optionsFactory(value.state, token)), cancellationToken);
+                value.entry.CreateOptions(await value.optionsFactory(value.state, token)), cancellationToken);
     }
 
 
@@ -123,15 +129,16 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
 
 
     /// <returns>GetSync.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
     public HttpClient GetSync(string id, Func<CancellationToken, ValueTask<HttpClientOptions?>> optionsFactory,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.GetSync(GetCacheKey(id), async token => CreateOptions(id, await optionsFactory(token)),
-            cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return GetSyncWithState(entry.Key, (entry, optionsFactory),
+            static async (value, token) => value.entry.CreateOptions(await value.optionsFactory(token)), cancellationToken);
     }
 
 
@@ -143,22 +150,47 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.GetSync(GetCacheKey(id), () => CreateOptions(id, optionsFactory()), cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return GetSyncWithState(entry.Key, (entry, optionsFactory),
+            static value => value.entry.CreateOptions(value.optionsFactory()), cancellationToken);
     }
 
 
     /// <returns>GetSync.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
     public HttpClient GetSync(string id, Func<ValueTask<HttpClientOptions?>> optionsFactory,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(optionsFactory);
 
-        return _httpClientCache.GetSync(GetCacheKey(id), async () => CreateOptions(id, await optionsFactory()),
-            cancellationToken);
+        ClientEntry entry = GetEntry(id);
+        return GetSyncWithState(entry.Key, (entry, optionsFactory),
+            static async value => value.entry.CreateOptions(await value.optionsFactory()), cancellationToken);
     }
 
+
+    // Avoid generic interface dispatch on cache hits with the built-in implementation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private HttpClient GetSyncWithState<TState>(string key, TState state, Func<TState, CancellationToken, ValueTask<HttpClientOptions?>> factory,
+        CancellationToken token) where TState : notnull =>
+        _httpClientCache is Soenneker.Utils.HttpClientCache.HttpClientCache cache
+            ? cache.GetSyncWithState(key, state, factory, token)
+            : _httpClientCache.GetSyncWithState(key, state, factory, token);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private HttpClient GetSyncWithState<TState>(string key, TState state, Func<TState, ValueTask<HttpClientOptions?>> factory,
+        CancellationToken token) where TState : notnull =>
+        _httpClientCache is Soenneker.Utils.HttpClientCache.HttpClientCache cache
+            ? cache.GetSyncWithState(key, state, factory, token)
+            : _httpClientCache.GetSyncWithState(key, state, factory, token);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private HttpClient GetSyncWithState<TState>(string key, TState state, Func<TState, HttpClientOptions?> factory,
+        CancellationToken token) where TState : notnull =>
+        _httpClientCache is Soenneker.Utils.HttpClientCache.HttpClientCache cache
+            ? cache.GetSyncWithState(key, state, factory, token)
+            : _httpClientCache.GetSyncWithState(key, state, factory, token);
 
     /// <returns>Remove.</returns>
     public async ValueTask Remove(string id)
@@ -277,9 +309,18 @@ public sealed class SsrfHttpClientCache : ISsrfHttpClientCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private string GetCacheKey(string id) => GetEntry(id).Key;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ClientEntry GetEntry(string id)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
+        if (_entries.TryGetValue(id, out ClientEntry? existing))
+            return existing;
+
+        return AddEntry(id);
+    }
+
+    private ClientEntry AddEntry(string id)
+    {
         return _entries.GetOrAdd(id, static (key, owner) => new ClientEntry(owner._keyPrefix + key, owner, key), this);
     }
 

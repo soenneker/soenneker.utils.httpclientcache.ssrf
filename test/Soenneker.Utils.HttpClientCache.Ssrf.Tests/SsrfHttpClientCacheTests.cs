@@ -20,6 +20,28 @@ public sealed class SsrfHttpClientCacheTests : HostedUnitTest
     }
 
     [Test]
+    public void Synchronous_factories_share_clients_and_revalidate_after_removal(CancellationToken cancellationToken)
+    {
+        string id = Guid.NewGuid().ToString();
+        HttpClient first = _cache.GetSync(id, static () => new HttpClientOptions { Timeout = TimeSpan.FromSeconds(17) }, cancellationToken);
+        first.Timeout.Should().Be(TimeSpan.FromSeconds(17));
+
+        _cache.GetSync(id, static () => new ValueTask<HttpClientOptions?>(new HttpClientOptions { UseProxy = true }), cancellationToken)
+              .Should().BeSameAs(first);
+        _cache.RemoveSync(id);
+
+        Action invalid = () => _cache.GetSync(id, static _ =>
+            new ValueTask<HttpClientOptions?>(new HttpClientOptions { UseProxy = true }), cancellationToken);
+        invalid.Should().Throw<NotSupportedException>();
+
+        HttpClient next = _cache.GetSync(id, static _ =>
+            new ValueTask<HttpClientOptions?>(new HttpClientOptions { Timeout = TimeSpan.FromSeconds(23) }), cancellationToken);
+        next.Should().NotBeSameAs(first);
+        next.Timeout.Should().Be(TimeSpan.FromSeconds(23));
+        _cache.RemoveSync(id);
+    }
+
+    [Test]
     public async ValueTask Get_should_cache_client(CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid().ToString();
